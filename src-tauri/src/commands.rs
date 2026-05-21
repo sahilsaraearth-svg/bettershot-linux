@@ -1,47 +1,43 @@
-//! Tauri commands module
+//! Tauri commands module — Linux implementation
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
-#[cfg(target_os = "macos")]
-use objc2::msg_send;
-use objc2_app_kit::NSWindow;
-
 use crate::clipboard::{copy_image_to_clipboard, copy_text_to_clipboard};
-use crate::image::{copy_screenshot_to_dir, crop_image, render_image_with_effects, save_base64_image, CropRegion, RenderSettings};
-use crate::ocr::recognize_text_from_image;
-use crate::screenshot::{
-    capture_all_monitors as capture_monitors, capture_primary_monitor, MonitorShot,
+use crate::image::{
+    copy_screenshot_to_dir, crop_image, render_image_with_effects, save_base64_image, CropRegion,
+    RenderSettings,
 };
+use crate::ocr::recognize_text_from_image;
+use crate::screenshot::{capture_all_monitors as capture_monitors, capture_primary_monitor, MonitorShot};
 use crate::utils::{generate_filename, get_desktop_path};
 
 static SCREENCAPTURE_LOCK: Mutex<()> = Mutex::new(());
 
-#[tauri::command]
-pub async fn move_window_to_active_space(app_handle: AppHandle) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let window = app_handle
-            .get_webview_window("main")
-            .ok_or("Main window not found")?;
+/// Detect whether we're running under Wayland or X11
+fn is_wayland() -> bool {
+    std::env::var("WAYLAND_DISPLAY").is_ok()
+        || std::env::var("XDG_SESSION_TYPE")
+            .map(|v| v.to_lowercase() == "wayland")
+            .unwrap_or(false)
+}
 
-        window
-            .with_webview(|webview| {
-                let ns_window = webview.ns_window();
-                if ns_window.is_null() {
-                    return;
-                }
-                let ns_window = unsafe { &*ns_window.cast::<NSWindow>() };
-                let current: usize = unsafe { msg_send![ns_window, collectionBehavior] };
-                let move_to_active_space: usize = 1 << 1;
-                let new_behavior = current | move_to_active_space;
-                let _: () = unsafe { msg_send![ns_window, setCollectionBehavior: new_behavior] };
-                let _: () = unsafe { msg_send![ns_window, orderFrontRegardless] };
-            })
-            .map_err(|e| e.to_string())?;
-    }
+/// Check if a binary is available on PATH
+fn has_binary(name: &str) -> bool {
+    Command::new("which")
+        .arg(name)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+pub async fn move_window_to_active_space(_app_handle: AppHandle) -> Result<(), String> {
+    // No-op on Linux — spaces/virtual desktops are managed by the compositor
     Ok(())
 }
 
@@ -59,13 +55,10 @@ pub async fn capture_once(
 ) -> Result<String, String> {
     let screenshot_path = capture_primary_monitor(app_handle).await?;
     let screenshot_path_str = screenshot_path.to_string_lossy().to_string();
-
     let saved_path = copy_screenshot_to_dir(&screenshot_path_str, &save_dir)?;
-
     if copy_to_clip {
         copy_image_to_clipboard(&saved_path)?;
     }
-
     Ok(saved_path)
 }
 
@@ -88,12 +81,7 @@ pub async fn capture_region(
     height: u32,
     save_dir: String,
 ) -> Result<String, String> {
-    let region = CropRegion {
-        x,
-        y,
-        width,
-        height,
-    };
+    let region = CropRegion { x, y, width, height };
     crop_image(&screenshot_path, region, &save_dir)
 }
 
@@ -114,26 +102,22 @@ pub async fn save_edited_image(
     copy_to_clip: bool,
 ) -> Result<String, String> {
     let saved_path = save_base64_image(&image_data, &save_dir, "bettershot")?;
-
     if copy_to_clip {
         copy_image_to_clipboard(&saved_path)?;
     }
-
     Ok(saved_path)
 }
 
-/// Get the user's Desktop directory path (cross-platform)
+/// Get the user's Desktop directory path
 #[tauri::command]
 pub async fn get_desktop_directory() -> Result<String, String> {
     get_desktop_path()
 }
 
-/// Get the system temp directory path (cross-platform)
-/// Returns the canonical/resolved path to avoid symlink issues
+/// Get the system temp directory path
 #[tauri::command]
 pub async fn get_temp_directory() -> Result<String, String> {
     let temp_dir = std::env::temp_dir();
-    // Canonicalize to resolve symlinks (e.g., /tmp -> /private/tmp on macOS)
     let canonical = temp_dir.canonicalize().unwrap_or(temp_dir);
     canonical
         .to_str()
@@ -141,374 +125,369 @@ pub async fn get_temp_directory() -> Result<String, String> {
         .ok_or_else(|| "Failed to convert temp directory path to string".to_string())
 }
 
-/// Check if screencapture is already running
-fn is_screencapture_running() -> bool {
-    let output = Command::new("pgrep")
-        .arg("-x")
-        .arg("screencapture")
-        .output();
-
-    match output {
-        Ok(o) => o.status.success(),
-        Err(_) => false,
-    }
-}
-
-/// Check screen recording permission by attempting a minimal test
-/// This helps macOS recognize the permission is already granted
-fn check_and_activate_permission() -> Result<(), String> {
-    let test_path = std::env::temp_dir().join(format!("bs_test_{}.png", std::process::id()));
-
-    let output = Command::new("screencapture")
-        .arg("-x")
-        .arg("-T")
-        .arg("0")
-        .arg(&test_path)
-        .stderr(Stdio::piped())
-        .stdout(Stdio::piped())
-        .output();
-
-    match output {
-        Ok(o) => {
-            let stderr = String::from_utf8_lossy(&o.stderr);
-            let _ = std::fs::remove_file(&test_path);
-
-            if stderr.contains("permission")
-                || stderr.contains("denied")
-                || stderr.contains("not authorized")
-            {
-                return Err("Screen Recording permission not granted".to_string());
-            }
-
-            Ok(())
-        }
-        Err(e) => {
-            let err_msg = e.to_string();
-            if err_msg.contains("permission")
-                || err_msg.contains("denied")
-                || err_msg.contains("not authorized")
-            {
-                Err("Screen Recording permission not granted".to_string())
-            } else {
-                Ok(())
-            }
-        }
-    }
-}
-
-/// Capture screenshot using macOS native screencapture with interactive selection
-/// This properly handles Screen Recording permissions through the system
+/// Capture screenshot using Linux native tools with interactive region selection.
+/// Wayland: uses grim + slurp
+/// X11: uses scrot -s  (fallback: gnome-screenshot -a or spectacle -r)
 #[tauri::command]
 pub async fn native_capture_interactive(save_dir: String) -> Result<String, String> {
     let _lock = SCREENCAPTURE_LOCK
         .lock()
         .map_err(|e| format!("Failed to acquire lock: {}", e))?;
 
-    if is_screencapture_running() {
-        return Err("Another screenshot capture is already in progress".to_string());
-    }
-
-    check_and_activate_permission().map_err(|e| {
-        format!("Permission check failed: {}. Please ensure Screen Recording permission is granted in System Settings > Privacy & Security > Screen Recording.", e)
-    })?;
-
     let filename = generate_filename("screenshot", "png")?;
     let save_path = PathBuf::from(&save_dir);
     let screenshot_path = save_path.join(&filename);
     let path_str = screenshot_path.to_string_lossy().to_string();
 
-    let child = Command::new("screencapture")
-        .arg("-i")
-        .arg("-x")
-        .arg(&path_str)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to run screencapture: {}", e))?;
+    if is_wayland() {
+        // Wayland: grim + slurp
+        if has_binary("grim") && has_binary("slurp") {
+            // Get region selection via slurp
+            let slurp_output = Command::new("slurp")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|e| format!("Failed to run slurp: {}", e))?;
 
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("Failed to wait for screencapture: {}", e))?;
+            if !slurp_output.status.success() {
+                return Err("Screenshot was cancelled or failed".to_string());
+            }
 
-    if !output.status.success() {
-        if screenshot_path.exists() {
-            let _ = std::fs::remove_file(&screenshot_path);
+            let region = String::from_utf8_lossy(&slurp_output.stdout)
+                .trim()
+                .to_string();
+
+            if region.is_empty() {
+                return Err("Screenshot was cancelled or failed".to_string());
+            }
+
+            let status = Command::new("grim")
+                .arg("-g")
+                .arg(&region)
+                .arg(&path_str)
+                .status()
+                .map_err(|e| format!("Failed to run grim: {}", e))?;
+
+            if !status.success() || !screenshot_path.exists() {
+                return Err("Screenshot failed".to_string());
+            }
+
+            return Ok(path_str);
         }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("permission")
-            || stderr.contains("denied")
-            || stderr.contains("not authorized")
-        {
-            return Err("Screen Recording permission required. Please grant permission in System Settings > Privacy & Security > Screen Recording and restart the app.".to_string());
+
+        // Wayland fallback: gnome-screenshot
+        if has_binary("gnome-screenshot") {
+            let status = Command::new("gnome-screenshot")
+                .arg("-a")
+                .arg("-f")
+                .arg(&path_str)
+                .status()
+                .map_err(|e| format!("Failed to run gnome-screenshot: {}", e))?;
+
+            if !status.success() || !screenshot_path.exists() {
+                return Err("Screenshot was cancelled or failed".to_string());
+            }
+            return Ok(path_str);
         }
-        return Err("Screenshot was cancelled or failed".to_string());
+
+        return Err("No supported screenshot tool found for Wayland. Please install grim and slurp.".to_string());
     }
 
-    if screenshot_path.exists() {
-        Ok(path_str)
-    } else {
-        Err("Screenshot was cancelled or failed".to_string())
+    // X11 path
+    if has_binary("scrot") {
+        let status = Command::new("scrot")
+            .arg("-s")
+            .arg(&path_str)
+            .status()
+            .map_err(|e| format!("Failed to run scrot: {}", e))?;
+
+        if !status.success() || !screenshot_path.exists() {
+            return Err("Screenshot was cancelled or failed".to_string());
+        }
+        return Ok(path_str);
     }
+
+    if has_binary("gnome-screenshot") {
+        let status = Command::new("gnome-screenshot")
+            .arg("-a")
+            .arg("-f")
+            .arg(&path_str)
+            .status()
+            .map_err(|e| format!("Failed to run gnome-screenshot: {}", e))?;
+
+        if !status.success() || !screenshot_path.exists() {
+            return Err("Screenshot was cancelled or failed".to_string());
+        }
+        return Ok(path_str);
+    }
+
+    if has_binary("spectacle") {
+        let status = Command::new("spectacle")
+            .arg("-r")
+            .arg("-b")
+            .arg("-n")
+            .arg("-o")
+            .arg(&path_str)
+            .status()
+            .map_err(|e| format!("Failed to run spectacle: {}", e))?;
+
+        if !status.success() || !screenshot_path.exists() {
+            return Err("Screenshot was cancelled or failed".to_string());
+        }
+        return Ok(path_str);
+    }
+
+    Err("No supported screenshot tool found. Please install scrot (X11) or grim+slurp (Wayland).".to_string())
 }
 
-/// Capture full screen using macOS native screencapture
+/// Capture full screen
 #[tauri::command]
 pub async fn native_capture_fullscreen(save_dir: String) -> Result<String, String> {
     let _lock = SCREENCAPTURE_LOCK
         .lock()
         .map_err(|e| format!("Failed to acquire lock: {}", e))?;
 
-    if is_screencapture_running() {
-        return Err("Another screenshot capture is already in progress".to_string());
-    }
-
-    check_and_activate_permission().map_err(|e| {
-        format!("Permission check failed: {}. Please ensure Screen Recording permission is granted in System Settings > Privacy & Security > Screen Recording.", e)
-    })?;
-
     let filename = generate_filename("screenshot", "png")?;
     let save_path = PathBuf::from(&save_dir);
     let screenshot_path = save_path.join(&filename);
     let path_str = screenshot_path.to_string_lossy().to_string();
 
-    let status = Command::new("screencapture")
-        .arg("-x")
-        .arg(&path_str)
-        .status()
-        .map_err(|e| format!("Failed to run screencapture: {}", e))?;
+    if is_wayland() {
+        if has_binary("grim") {
+            let status = Command::new("grim")
+                .arg(&path_str)
+                .status()
+                .map_err(|e| format!("Failed to run grim: {}", e))?;
 
-    if !status.success() {
-        return Err("Screenshot failed".to_string());
-    }
-
-    if screenshot_path.exists() {
-        Ok(path_str)
-    } else {
-        Err("Screenshot failed".to_string())
-    }
-}
-
-/// Play the macOS screenshot sound using CoreAudio
-/// This uses AudioServicesPlaySystemSound which is non-blocking and works
-/// even when other audio/video is playing. Falls back to osascript if CoreAudio fails.
-#[tauri::command]
-pub async fn play_screenshot_sound() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2_audio_toolbox::{
-            AudioServicesCreateSystemSoundID, AudioServicesDisposeSystemSoundID,
-            AudioServicesPlaySystemSound, SystemSoundID,
-        };
-        use objc2_core_foundation::{CFString, CFURL, CFURLPathStyle};
-        use std::ptr::NonNull;
-
-        let sound_path = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Screen Capture.aif";
-
-        std::thread::spawn(move || {
-            let cfstr = CFString::from_str(sound_path);
-            let url = match CFURL::with_file_system_path(None, Some(&cfstr), CFURLPathStyle::CFURLPOSIXPathStyle, false) {
-                Some(url) => url,
-                None => {
-                    fallback_sound_playback();
-                    return;
-                }
-            };
-
-            let mut sound_id: SystemSoundID = 0;
-            let status = unsafe {
-                AudioServicesCreateSystemSoundID(
-                    &url,
-                    NonNull::new(&mut sound_id).unwrap(),
-                )
-            };
-
-            if status != 0 {
-                fallback_sound_playback();
-                return;
+            if !status.success() || !screenshot_path.exists() {
+                return Err("Screenshot failed".to_string());
             }
+            return Ok(path_str);
+        }
 
-            unsafe {
-                AudioServicesPlaySystemSound(sound_id);
+        if has_binary("gnome-screenshot") {
+            let status = Command::new("gnome-screenshot")
+                .arg("-f")
+                .arg(&path_str)
+                .status()
+                .map_err(|e| format!("Failed to run gnome-screenshot: {}", e))?;
+
+            if !status.success() || !screenshot_path.exists() {
+                return Err("Screenshot failed".to_string());
             }
+            return Ok(path_str);
+        }
 
-            std::thread::sleep(std::time::Duration::from_millis(1000));
-
-            unsafe {
-                AudioServicesDisposeSystemSoundID(sound_id);
-            }
-        });
+        return Err("No supported screenshot tool found for Wayland. Please install grim.".to_string());
     }
 
-    #[cfg(not(target_os = "macos"))]
-    {
-        eprintln!("play_screenshot_sound is only supported on macOS");
+    // X11
+    if has_binary("scrot") {
+        let status = Command::new("scrot")
+            .arg(&path_str)
+            .status()
+            .map_err(|e| format!("Failed to run scrot: {}", e))?;
+
+        if !status.success() || !screenshot_path.exists() {
+            return Err("Screenshot failed".to_string());
+        }
+        return Ok(path_str);
     }
 
-    Ok(())
+    if has_binary("gnome-screenshot") {
+        let status = Command::new("gnome-screenshot")
+            .arg("-f")
+            .arg(&path_str)
+            .status()
+            .map_err(|e| format!("Failed to run gnome-screenshot: {}", e))?;
+
+        if !status.success() || !screenshot_path.exists() {
+            return Err("Screenshot failed".to_string());
+        }
+        return Ok(path_str);
+    }
+
+    Err("No supported screenshot tool found. Please install scrot (X11) or grim (Wayland).".to_string())
 }
 
-#[cfg(target_os = "macos")]
-fn fallback_sound_playback() {
-    let sound_path = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Screen Capture.aif";
-    
-    let _ = Command::new("osascript")
-        .arg("-e")
-        .arg(format!("do shell script \"afplay '{}' &\"", sound_path))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-}
-
-/// Get the current mouse cursor position (for determining which screen to open editor on)
-#[tauri::command]
-pub async fn get_mouse_position() -> Result<(f64, f64), String> {
-    // Use AppleScript to get mouse position - it's the most reliable cross-version approach
-    let output = Command::new("osascript")
-        .arg("-e")
-        .arg("tell application \"System Events\" to return (get position of mouse)")
-        .output()
-        .map_err(|e| format!("Failed to get mouse position: {}", e))?;
-
-    if !output.status.success() {
-        return Err("Failed to get mouse position".to_string());
-    }
-
-    let position_str = String::from_utf8_lossy(&output.stdout);
-    let parts: Vec<&str> = position_str.trim().split(", ").collect();
-
-    if parts.len() != 2 {
-        return Err("Invalid mouse position format".to_string());
-    }
-
-    let x: f64 = parts[0]
-        .parse()
-        .map_err(|_| "Failed to parse X coordinate")?;
-    let y: f64 = parts[1]
-        .parse()
-        .map_err(|_| "Failed to parse Y coordinate")?;
-
-    Ok((x, y))
-}
-
-/// Capture specific window using macOS native screencapture
+/// Capture a specific window
 #[tauri::command]
 pub async fn native_capture_window(save_dir: String) -> Result<String, String> {
     let _lock = SCREENCAPTURE_LOCK
         .lock()
         .map_err(|e| format!("Failed to acquire lock: {}", e))?;
 
-    if is_screencapture_running() {
-        return Err("Another screenshot capture is already in progress".to_string());
-    }
-
-    check_and_activate_permission().map_err(|e| {
-        format!("Permission check failed: {}. Please ensure Screen Recording permission is granted in System Settings > Privacy & Security > Screen Recording.", e)
-    })?;
-
     let filename = generate_filename("screenshot", "png")?;
     let save_path = PathBuf::from(&save_dir);
     let screenshot_path = save_path.join(&filename);
     let path_str = screenshot_path.to_string_lossy().to_string();
 
-    let child = Command::new("screencapture")
-        .arg("-w")
-        .arg("-x")
-        .arg(&path_str)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to run screencapture: {}", e))?;
+    // X11: scrot -s (click to select window)
+    if !is_wayland() && has_binary("scrot") {
+        let status = Command::new("scrot")
+            .arg("-s")
+            .arg(&path_str)
+            .status()
+            .map_err(|e| format!("Failed to run scrot: {}", e))?;
 
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("Failed to wait for screencapture: {}", e))?;
-
-    if !output.status.success() {
-        if screenshot_path.exists() {
-            let _ = std::fs::remove_file(&screenshot_path);
+        if !status.success() || !screenshot_path.exists() {
+            return Err("Screenshot was cancelled or failed".to_string());
         }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("permission")
-            || stderr.contains("denied")
-            || stderr.contains("not authorized")
-        {
-            return Err("Screen Recording permission required. Please grant permission in System Settings > Privacy & Security > Screen Recording and restart the app.".to_string());
-        }
-        return Err("Screenshot was cancelled or failed".to_string());
+        return Ok(path_str);
     }
 
-    if screenshot_path.exists() {
-        Ok(path_str)
-    } else {
-        Err("Screenshot was cancelled or failed".to_string())
+    // Wayland: no reliable window capture without compositor protocol support
+    // Fall back to interactive region selection
+    // Drop the lock BEFORE awaiting (std::sync::MutexGuard is not Send)
+    drop(_lock);
+    native_capture_interactive(save_dir).await
+}
+
+/// Play screenshot sound using paplay / aplay
+#[tauri::command]
+pub async fn play_screenshot_sound() -> Result<(), String> {
+    std::thread::spawn(|| {
+        // Try common Linux screenshot sounds
+        let sound_paths = [
+            "/usr/share/sounds/freedesktop/stereo/screen-capture.oga",
+            "/usr/share/sounds/gnome/default/alerts/glass.ogg",
+            "/usr/share/sounds/ubuntu/stereo/screen-capture.ogg",
+        ];
+
+        for sound_path in &sound_paths {
+            if std::path::Path::new(sound_path).exists() {
+                if Command::new("paplay")
+                    .arg(sound_path)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                // fallback: aplay
+                let _ = Command::new("aplay")
+                    .arg(sound_path)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+                return;
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Get the current mouse cursor position
+#[tauri::command]
+pub async fn get_mouse_position() -> Result<(f64, f64), String> {
+    // Use xdotool on X11
+    if !is_wayland() && has_binary("xdotool") {
+        let output = Command::new("xdotool")
+            .arg("getmouselocation")
+            .arg("--shell")
+            .output()
+            .map_err(|e| format!("Failed to get mouse position: {}", e))?;
+
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            let mut x = 0.0f64;
+            let mut y = 0.0f64;
+            for line in text.lines() {
+                if let Some(val) = line.strip_prefix("X=") {
+                    x = val.trim().parse().unwrap_or(0.0);
+                }
+                if let Some(val) = line.strip_prefix("Y=") {
+                    y = val.trim().parse().unwrap_or(0.0);
+                }
+            }
+            return Ok((x, y));
+        }
     }
+
+    // Wayland: no reliable cross-compositor way; return (0,0) — window will center
+    Ok((0.0, 0.0))
 }
 
 /// Capture region and perform OCR, copying text to clipboard
 #[tauri::command]
 pub async fn native_capture_ocr_region(save_dir: String) -> Result<String, String> {
-    {
+    let screenshot_path = {
         let _lock = SCREENCAPTURE_LOCK
             .lock()
             .map_err(|e| format!("Failed to acquire lock: {}", e))?;
 
-        if is_screencapture_running() {
-            return Err("Another screenshot capture is already in progress".to_string());
+        let filename = generate_filename("ocr_temp", "png")?;
+        let save_path = PathBuf::from(&save_dir);
+        let path = save_path.join(&filename);
+        let path_str = path.to_string_lossy().to_string();
+
+        // Reuse interactive capture logic (without the lock, already held)
+        let captured = capture_interactive_inner(&path_str)?;
+        if !std::path::Path::new(&captured).exists() {
+            return Err("Screenshot was cancelled or failed".to_string());
         }
-
-        check_and_activate_permission().map_err(|e| {
-            format!("Permission check failed: {}. Please ensure Screen Recording permission is granted in System Settings > Privacy & Security > Screen Recording.", e)
-        })?;
-    }
-
-    let filename = generate_filename("ocr_temp", "png")?;
-    let save_path = PathBuf::from(&save_dir);
-    let screenshot_path = save_path.join(&filename);
-    let path_str = screenshot_path.to_string_lossy().to_string();
-
-    let child = Command::new("screencapture")
-        .arg("-i")
-        .arg("-x")
-        .arg(&path_str)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to run screencapture: {}", e))?;
-
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("Failed to wait for screencapture: {}", e))?;
-
-    if !output.status.success() {
-        if screenshot_path.exists() {
-            let _ = std::fs::remove_file(&screenshot_path);
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("permission")
-            || stderr.contains("denied")
-            || stderr.contains("not authorized")
-        {
-            return Err("Screen Recording permission required. Please grant permission in System Settings > Privacy & Security > Screen Recording and restart the app.".to_string());
-        }
-        return Err("Screenshot was cancelled or failed".to_string());
-    }
-
-    if !screenshot_path.exists() {
-        return Err("Screenshot was cancelled or failed".to_string());
-    }
+        captured
+    };
 
     play_screenshot_sound().await.ok();
 
-    let recognized_text = recognize_text_from_image(&path_str)
+    let recognized_text = recognize_text_from_image(&screenshot_path)
         .map_err(|e| format!("OCR failed: {}", e))?;
 
     copy_text_to_clipboard(&recognized_text)
         .map_err(|e| format!("Failed to copy text to clipboard: {}", e))?;
 
     let _ = std::fs::remove_file(&screenshot_path);
-
     Ok(recognized_text)
+}
+
+/// Inner capture logic (no mutex, called when lock is already held)
+fn capture_interactive_inner(path_str: &str) -> Result<String, String> {
+    let screenshot_path = PathBuf::from(path_str);
+
+    if is_wayland() && has_binary("grim") && has_binary("slurp") {
+        let slurp_output = Command::new("slurp")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("Failed to run slurp: {}", e))?;
+
+        if !slurp_output.status.success() {
+            return Err("Screenshot was cancelled or failed".to_string());
+        }
+
+        let region = String::from_utf8_lossy(&slurp_output.stdout).trim().to_string();
+        if region.is_empty() {
+            return Err("Screenshot was cancelled or failed".to_string());
+        }
+
+        let status = Command::new("grim")
+            .arg("-g")
+            .arg(&region)
+            .arg(path_str)
+            .status()
+            .map_err(|e| format!("Failed to run grim: {}", e))?;
+
+        if !status.success() || !screenshot_path.exists() {
+            return Err("Screenshot failed".to_string());
+        }
+        return Ok(path_str.to_string());
+    }
+
+    if has_binary("scrot") {
+        let status = Command::new("scrot")
+            .arg("-s")
+            .arg(path_str)
+            .status()
+            .map_err(|e| format!("Failed to run scrot: {}", e))?;
+
+        if !status.success() || !screenshot_path.exists() {
+            return Err("Screenshot was cancelled or failed".to_string());
+        }
+        return Ok(path_str.to_string());
+    }
+
+    Err("No supported screenshot tool found.".to_string())
 }

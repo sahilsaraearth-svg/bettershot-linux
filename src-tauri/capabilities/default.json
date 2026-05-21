@@ -25,7 +25,6 @@
     "global-shortcut:allow-unregister",
     "global-shortcut:allow-unregister-all",
     "global-shortcut:allow-is-registered",
-    "screenshots:default",
     "store:default",
     "store:allow-load",
     "store:allow-save",

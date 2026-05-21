@@ -4,9 +4,9 @@
   "version": "0.2.5",
   "identifier": "com.kartiklabhshetwar.bettershot",
   "build": {
-    "beforeDevCommand": "pnpm dev",
+    "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -21,15 +21,16 @@
           "$HOME/Pictures/**",
           "$APPDATA/**",
           "$DESKTOP/**",
-          "$HOME/Desktop/**"
+          "$HOME/Desktop/**",
+          "/tmp/**",
+          "/var/tmp/**"
         ]
       }
-    },
-    "macOSPrivateApi": false
+    }
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["deb", "appimage", "rpm"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -37,8 +38,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "macOS": {
-      "signingIdentity": "-"
-    }
+    "linux": {}
+
   }
 }

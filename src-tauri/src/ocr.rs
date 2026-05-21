@@ -1,77 +1,34 @@
-//! OCR module using macOS Vision framework
+//! OCR module — Linux implementation using tesseract CLI
 
 use crate::utils::AppResult;
+use std::process::Command;
 
-#[cfg(target_os = "macos")]
+/// Recognize text from an image using tesseract OCR.
+/// Requires `tesseract` to be installed: apt install tesseract-ocr
 pub fn recognize_text_from_image(image_path: &str) -> AppResult<String> {
-    use objc2::rc::autoreleasepool;
-    use objc2::runtime::AnyObject;
-    use objc2::AnyThread;
-    use objc2_foundation::{NSArray, NSDictionary, NSString, NSURL};
-    use objc2_vision::{
-        VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedTextObservation,
-        VNRecognizedText, VNRequest, VNRequestTextRecognitionLevel,
-    };
-    use std::path::Path;
+    let output = Command::new("tesseract")
+        .arg(image_path)
+        .arg("stdout")
+        .arg("--psm")
+        .arg("3") // fully automatic page segmentation
+        .output()
+        .map_err(|e| {
+            format!(
+                "Failed to run tesseract: {}. Please install it with: sudo apt install tesseract-ocr",
+                e
+            )
+        })?;
 
-    let path = Path::new(image_path);
-    if !path.exists() {
-        return Err(format!("Image file does not exist: {}", image_path));
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("tesseract failed: {}", stderr));
     }
 
-    autoreleasepool(|_| {
-        unsafe {
-            let ns_string = NSString::from_str(image_path);
-            let ns_url = NSURL::fileURLWithPath_isDirectory(&ns_string, false);
-            let options = NSDictionary::<NSString, AnyObject>::new();
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
-            let handler = VNImageRequestHandler::initWithURL_options(
-                VNImageRequestHandler::alloc(),
-                &ns_url,
-                &*options,
-            );
+    if text.is_empty() {
+        return Err("No text recognized in image".to_string());
+    }
 
-            let text_request = VNRecognizeTextRequest::init(
-                VNRecognizeTextRequest::alloc(),
-            );
-
-            text_request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-            text_request.setUsesLanguageCorrection(true);
-
-            let request_ref: &VNRequest = text_request.as_ref();
-            let requests = NSArray::from_slice(&[request_ref]);
-            
-            handler
-                .performRequests_error(&requests)
-                .map_err(|e| format!("Vision request failed: {:?}", e))?;
-
-            let observations = text_request.results();
-            let mut recognized_texts = Vec::new();
-
-            if let Some(obs_array) = observations {
-                for obs in obs_array.iter() {
-                    if let Some(text_obs) = obs.downcast_ref::<VNRecognizedTextObservation>() {
-                        let candidates = text_obs.topCandidates(1);
-                        for cand in candidates.iter() {
-                            if let Some(text_cand) = cand.downcast_ref::<VNRecognizedText>() {
-                                let str_ref = text_cand.string();
-                                recognized_texts.push(str_ref.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-
-            if recognized_texts.is_empty() {
-                return Err("No text recognized in image".to_string());
-            }
-
-            Ok(recognized_texts.join("\n"))
-        }
-    })
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn recognize_text_from_image(_image_path: &str) -> AppResult<String> {
-    Err("OCR is only supported on macOS".to_string())
+    Ok(text)
 }

@@ -53,13 +53,12 @@ const DEFAULT_SHORTCUTS: KeyboardShortcut[] = [
 
 function formatShortcut(shortcut: string): string {
   return shortcut
-    .replace(/CommandOrControl/g, "⌘")
-    .replace(/Command/g, "⌘")
-    .replace(/Control/g, "⌃")
-    .replace(/Shift/g, "⇧")
-    .replace(/Alt/g, "⌥")
-    .replace(/Option/g, "⌥")
-    .replace(/\+/g, "");
+    .replace(/CommandOrControl/g, "Ctrl")
+    .replace(/Command/g, "Ctrl")
+    .replace(/Control/g, "Ctrl")
+    .replace(/Shift/g, "Shift")
+    .replace(/Alt/g, "Alt")
+    .replace(/Option/g, "Alt");
 }
 
 async function restoreWindowOnScreen(mouseX?: number, mouseY?: number) {
@@ -896,19 +895,19 @@ function App() {
               <div className="grid grid-cols-2 gap-x-8 gap-y-2 text-sm">
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Save</span>
-                  <kbd className="px-2 py-1 bg-secondary border border-border rounded text-foreground font-mono text-xs tabular-nums">⌘S</kbd>
+                  <kbd className="px-2 py-1 bg-secondary border border-border rounded text-foreground font-mono text-xs tabular-nums">Ctrl+S</kbd>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Copy</span>
-                  <kbd className="px-2 py-1 bg-secondary border border-border rounded text-foreground font-mono text-xs tabular-nums">⇧⌘C</kbd>
+                  <kbd className="px-2 py-1 bg-secondary border border-border rounded text-foreground font-mono text-xs tabular-nums">Ctrl+Shift+C</kbd>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Undo</span>
-                  <kbd className="px-2 py-1 bg-secondary border border-border rounded text-foreground font-mono text-xs tabular-nums">⌘Z</kbd>
+                  <kbd className="px-2 py-1 bg-secondary border border-border rounded text-foreground font-mono text-xs tabular-nums">Ctrl+Z</kbd>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Redo</span>
-                  <kbd className="px-2 py-1 bg-secondary border border-border rounded text-foreground font-mono text-xs tabular-nums">⇧⌘Z</kbd>
+                  <kbd className="px-2 py-1 bg-secondary border border-border rounded text-foreground font-mono text-xs tabular-nums">Ctrl+Shift+Z</kbd>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Delete annotation</span>

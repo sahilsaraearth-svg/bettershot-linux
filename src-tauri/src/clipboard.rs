@@ -1,45 +1,149 @@
-//! Clipboard operations module
+//! Clipboard operations module — Linux implementation
 
 use crate::utils::AppResult;
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
 
-/// Copy an image file to the system clipboard using macOS native APIs
-/// This approach works with clipboard managers like Raycast
-pub fn copy_image_to_clipboard(image_path: &str) -> AppResult<()> {
-    let script = format!(
-        r#"set the clipboard to (read (POSIX file "{}") as «class PNGf»)"#,
-        image_path
-    );
-
-    let output = Command::new("osascript")
-        .arg("-e")
-        .arg(&script)
-        .output()
-        .map_err(|e| format!("Failed to execute osascript: {}", e))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Failed to copy image to clipboard: {}", stderr));
-    }
-
-    Ok(())
+fn has_binary(name: &str) -> bool {
+    Command::new("which")
+        .arg(name)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
-/// Copy text to the system clipboard using macOS native APIs
-pub fn copy_text_to_clipboard(text: &str) -> AppResult<()> {
-    let escaped_text = text.replace('"', "\\\"");
-    let script = format!(r#"set the clipboard to "{}""#, escaped_text);
+/// Copy an image file to the system clipboard.
+/// Tries xclip, then xsel, then wl-copy (Wayland).
+pub fn copy_image_to_clipboard(image_path: &str) -> AppResult<()> {
+    let image_bytes =
+        std::fs::read(image_path).map_err(|e| format!("Failed to read image: {}", e))?;
 
-    let output = Command::new("osascript")
-        .arg("-e")
-        .arg(&script)
-        .output()
-        .map_err(|e| format!("Failed to execute osascript: {}", e))?;
+    // wl-copy (Wayland)
+    if has_binary("wl-copy") {
+        let mut child = Command::new("wl-copy")
+            .arg("--type")
+            .arg("image/png")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn wl-copy: {}", e))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Failed to copy text to clipboard: {}", stderr));
+        if let Some(stdin) = child.stdin.as_mut() {
+            stdin
+                .write_all(&image_bytes)
+                .map_err(|e| format!("Failed to write to wl-copy: {}", e))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("Failed to wait for wl-copy: {}", e))?;
+        if status.success() {
+            return Ok(());
+        }
     }
 
-    Ok(())
+    // xclip (X11)
+    if has_binary("xclip") {
+        let mut child = Command::new("xclip")
+            .arg("-selection")
+            .arg("clipboard")
+            .arg("-t")
+            .arg("image/png")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn xclip: {}", e))?;
+
+        if let Some(stdin) = child.stdin.as_mut() {
+            stdin
+                .write_all(&image_bytes)
+                .map_err(|e| format!("Failed to write to xclip: {}", e))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("Failed to wait for xclip: {}", e))?;
+        if status.success() {
+            return Ok(());
+        }
+    }
+
+    // xsel (X11 fallback)
+    if has_binary("xsel") {
+        let mut child = Command::new("xsel")
+            .arg("--clipboard")
+            .arg("--input")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn xsel: {}", e))?;
+
+        if let Some(stdin) = child.stdin.as_mut() {
+            stdin
+                .write_all(&image_bytes)
+                .map_err(|e| format!("Failed to write to xsel: {}", e))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("Failed to wait for xsel: {}", e))?;
+        if status.success() {
+            return Ok(());
+        }
+    }
+
+    Err("No clipboard tool found. Please install xclip, xsel, or wl-clipboard.".to_string())
+}
+
+/// Copy text to the system clipboard.
+pub fn copy_text_to_clipboard(text: &str) -> AppResult<()> {
+    let bytes = text.as_bytes();
+
+    if has_binary("wl-copy") {
+        let mut child = Command::new("wl-copy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn wl-copy: {}", e))?;
+
+        if let Some(stdin) = child.stdin.as_mut() {
+            stdin
+                .write_all(bytes)
+                .map_err(|e| format!("Failed to write to wl-copy: {}", e))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("Failed to wait for wl-copy: {}", e))?;
+        if status.success() {
+            return Ok(());
+        }
+    }
+
+    if has_binary("xclip") {
+        let mut child = Command::new("xclip")
+            .arg("-selection")
+            .arg("clipboard")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn xclip: {}", e))?;
+
+        if let Some(stdin) = child.stdin.as_mut() {
+            stdin
+                .write_all(bytes)
+                .map_err(|e| format!("Failed to write to xclip: {}", e))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("Failed to wait for xclip: {}", e))?;
+        if status.success() {
+            return Ok(());
+        }
+    }
+
+    Err("No clipboard tool found. Please install xclip or wl-clipboard.".to_string())
 }
